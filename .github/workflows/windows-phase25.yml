@@ -1,0 +1,65 @@
+name: Windows Phase 2.5 validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  phase25:
+    runs-on: windows-2022
+    timeout-minutes: 45
+
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Environment
+        run: |
+          Write-Host "OS:"; (Get-CimInstance Win32_OperatingSystem).Caption
+          Write-Host "Admin:"; ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          Write-Host "Files:"; Get-ChildItem | Select-Object Name,Length
+          Write-Host "Processor:"; (Get-CimInstance Win32_Processor).Name
+
+      - name: Run Phase 2.5 validation
+        id: phase25
+        run: |
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          .\Run-Phase25-Tests.ps1
+        continue-on-error: true
+
+      - name: Show results
+        if: always()
+        run: |
+          $r = Join-Path $env:ProgramData "NodeGatePremiumTest\results"
+          if (Test-Path (Join-Path $r "phase25-results.json")) { Get-Content (Join-Path $r "phase25-results.json") }
+          if (Test-Path (Join-Path $r "agent.log")) { Write-Host "`n--- agent.log ---"; Get-Content (Join-Path $r "agent.log") -Tail 200 }
+          if (Test-Path (Join-Path $r "mockhub.log")) { Write-Host "`n--- mockhub.log ---"; Get-Content (Join-Path $r "mockhub.log") -Tail 100 }
+          Write-Host "`n--- ProxiFyre service ---"
+          & sc.exe query ProxiFyreService 2>&1 | Out-String | Write-Host
+          $pl = "C:\Program Files\ProxiFyre\logs\logfile.txt"
+          if (Test-Path $pl) { Write-Host "`n--- ProxiFyre log ---"; Get-Content $pl -Tail 120 }
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase25-results
+          path: |
+            C:\ProgramData\NodeGatePremiumTest\results
+            C:\Program Files\ProxiFyre\logs
+            C:\ProgramData\NodeGate\*.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail if failures
+        if: always()
+        run: |
+          $r = Join-Path $env:ProgramData "NodeGatePremiumTest\results\phase25-results.json"
+          if (-not (Test-Path $r)) { Write-Error "No phase25-results.json produced"; exit 1 }
+          $j = Get-Content $r -Raw | ConvertFrom-Json
+          if ($j.failures.Count -gt 0) { $j.failures | ForEach-Object { Write-Host " - $_" }; exit 1 }
+          Write-Host "Phase 2.5 automated checks passed."
